@@ -1,0 +1,76 @@
+name: Urgencias
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: ci_disposable
+        ports:
+          - 5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Run unit, acceptance and PostgreSQL integration tests
+        env:
+          URGENCIAS_TEST_DB: Host=127.0.0.1;Port=${{ job.services.postgres.ports[5432] }};Username=postgres;Password=ci_disposable;Database=postgres
+        run: dotnet test Entrega/Urgencias.slnx --configuration Release --logger trx --results-directory TestResults
+      - name: Save test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results
+          path: TestResults/*.trx
+          if-no-files-found: warn
+
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: Entrega
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build API and simulator from scratch
+        run: docker compose build --no-cache api camas
+      - name: Verify API and simulator with PostgreSQL
+        shell: bash
+        run: |
+          export SIMULATION_MODE=success
+          export POSTGRES_PASSWORD="$(openssl rand -hex 32)"
+          export JOURNAL_API_KEY="$(openssl rand -hex 32)"
+          compose() { docker compose -f docker-compose.yml -f compose.database.yml --profile database "$@"; }
+          trap 'compose down --volumes' EXIT
+          compose up --no-build -d --wait --wait-timeout 90
+          for port in 5080 5081; do
+            curl -fsS --retry 15 --retry-delay 2 --retry-all-errors "http://127.0.0.1:$port/health" | grep -q Healthy
+          done
+          curl -fsS -H "X-API-Key: $JOURNAL_API_KEY" http://127.0.0.1:5080/api/v1/queue | jq -e '.pacientes == []'
+          curl -fsS -H 'Content-Type: application/json' -d '{"paciente_id":"CI","clave":"ci-1"}' \
+            http://127.0.0.1:5081/asignar | jq -e '.box == "BOX-1"'
+          compose up -d --no-build --force-recreate --no-deps camas
+          curl -fsS --retry 15 --retry-delay 2 --retry-all-errors http://127.0.0.1:5081/estado | jq -e 'length == 1 and .[0].box == "BOX-1"'

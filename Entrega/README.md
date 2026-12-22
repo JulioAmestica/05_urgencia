@@ -56,6 +56,8 @@ Si se pierde la respuesta de una reserva o llega un JSON incompleto, el cliente 
 
 ## Docker Compose
 
+El [flujo de GitHub Actions](../.github/workflows/urgencias.yml) ejecuta las pruebas con PostgreSQL descartable y publica los resultados TRX en cada PR hacia main, al actualizar main o al iniciarlo manualmente. También reconstruye ambas imágenes sin caché, consulta la cola autenticada y comprueba que la reserva sobreviva a la recreación del simulador. Para esta comprobación usa `SIMULATION_MODE=success`. El modo predeterminado de Compose conserva la latencia y los errores aleatorios.
+
 Ejecutar `docker compose up --build` para iniciar la API y el simulador sin PostgreSQL ni archivo de entorno. Usar los mismos enlaces de salud. Para detenerlos, ejecutar `docker compose down`.
 
 ### PostgreSQL
