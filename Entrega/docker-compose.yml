@@ -15,6 +15,10 @@ services:
       args:
         PROJECT: CamasSimulator
     command: ["dotnet", "Urgencias.CamasSimulator.dll"]
+    environment:
+      Simulation__StoragePath: /var/lib/urgencias-camas/reservations.json
+    volumes:
+      - reservas:/var/lib/urgencias-camas
     ports:
       - "127.0.0.1:5081:8080"
   postgres:
@@ -31,4 +35,5 @@ services:
       timeout: 3s
       retries: 10
 volumes:
+  reservas:
   datos:
