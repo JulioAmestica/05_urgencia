@@ -31,6 +31,10 @@ Los eventos históricos EV-0008 y EV-0015 informan BOX-2 para PAC-203 y PAC-205 
 | Urgencias.IntegrationTests | PostgreSQL real aislado, dos solicitudes simultáneas, respuesta tardía, reinicio con outbox pendiente y entrega por SignalR. |
 | Urgencias.AcceptanceTests | CA1–CA6, corte del mediodía y alertas del día completo mediante las interfaces públicas. |
 
+## Carga concurrente
+
+Ejecutar `dotnet test tests/Urgencias.IntegrationTests --filter ConcurrentLoadKeepsOneBoxPerVisitAcrossRestarts` desde Entrega. La prueba envía 256 solicitudes concurrentes con 32 claves distintas, ocho solicitudes por visita. Comprueba que cada visita recibe un único box, que no se comparten boxes y que el simulador recupera las 32 relaciones al reiniciar. Evalúa consistencia en un servidor de prueba local. No estima la capacidad de producción.
+
 ## Demostración de caída prolongada
 
 Desde Entrega, con `URGENCIAS_TEST_DB` apuntando al servidor descartable, ejecutar

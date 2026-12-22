@@ -10,6 +10,45 @@ namespace Urgencias.IntegrationTests;
 public class BedTests
 {
     [Fact]
+    public async Task ConcurrentLoadKeepsOneBoxPerVisitAcrossRestarts()
+    {
+        var directory = Directory.CreateTempSubdirectory("urgencias-load-");
+        var path = Path.Combine(directory.FullName, "reservations.json");
+        WebApplicationFactory<CamasSimulator.Program> Start() =>
+            new WebApplicationFactory<CamasSimulator.Program>().WithWebHostBuilder(b =>
+                b.UseSetting("Simulation:Mode", "success").UseSetting("Simulation:StoragePath", path));
+        try
+        {
+            using (var first = Start())
+            using (var api = first.CreateClient())
+            {
+                var requests = Enumerable.Range(0, 256).Select(async i =>
+                {
+                    var patient = $"P{i % 32}";
+                    using var response = await api.PostAsJsonAsync("/asignar",
+                        new { paciente_id = patient, clave = $"visit-{patient}" });
+                    Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+                    var result = await response.Content.ReadFromJsonAsync<JsonNode>();
+                    Assert.Equal(patient, result!["paciente_id"]!.ToString());
+                    return (patient, box: result["box"]!.ToString());
+                });
+                var results = await Task.WhenAll(requests);
+                Assert.Equal(32, results.Distinct().Count());
+                Assert.Equal(32, results.Select(r => r.box).Distinct().Count());
+                api.Dispose();
+                first.Dispose();
+                using var restart = Start();
+                using var reader = restart.CreateClient();
+                var saved = await reader.GetFromJsonAsync<JsonArray>("/estado");
+                Assert.Equal(32, saved!.Count);
+                Assert.True(results.ToHashSet().SetEquals(saved.Select(r =>
+                    (r!["paciente_id"]!.ToString(), r["box"]!.ToString()))));
+            }
+        }
+        finally { directory.Delete(true); }
+    }
+
+    [Fact]
     public async Task RestartKeepsReservationsAndAllocatesTheNextBox()
     {
         var directory = Directory.CreateTempSubdirectory("urgencias-beds-");
