@@ -36,14 +36,26 @@ internal sealed class OperationsWorker(LiveQueue live, TimeProvider clock, IHttp
         }
     }
 
+    // Only the sequential reservation loop owns the circuit and its recovery probe.
+    private long blockedUntil;
+
     private async Task<bool> ReserveAsync(EventJournal db, CancellationToken ct)
     {
         var claim = await db.ClaimAsync(live.LocalNow, clock.GetUtcNow().UtcTicks, ct);
         if (claim == null) return false;
         var (id, patient) = claim.Value;
+        if (clock.GetUtcNow().UtcTicks < blockedUntil)
+        {
+            await db.CompleteAsync(id, new Assignment(null, 0), [], live.LocalNow,
+                clock.GetUtcNow().UtcTicks, ct);
+            live.Invalidate();
+            return true;
+        }
         using var http = clients.CreateClient("Camas");
         List<string> attempts = [];
         var result = await BedClient.AssignAsync(http, patient, ct, id.ToString("N"), attempts.Add);
+        blockedUntil = result.Box == null && result.Intentos == 3
+            ? clock.GetUtcNow().AddSeconds(30).UtcTicks : 0;
         await db.CompleteAsync(id, result, attempts, live.LocalNow, clock.GetUtcNow().UtcTicks, ct);
         live.Invalidate();
         return true;

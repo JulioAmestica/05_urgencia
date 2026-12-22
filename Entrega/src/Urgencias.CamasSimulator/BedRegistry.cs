@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace Urgencias.CamasSimulator;
@@ -5,11 +6,36 @@ namespace Urgencias.CamasSimulator;
 internal sealed record AssignmentRequest([property: JsonPropertyName("paciente_id")] string Patient, string Clave);
 internal sealed record Reservation([property: JsonPropertyName("paciente_id")] string Patient, string Box);
 
-internal sealed class BedRegistry(string? mode)
+internal sealed class BedRegistry(string? mode, string? storagePath)
 {
-    private readonly Dictionary<string, Reservation> reservations = [];
+    private readonly Dictionary<string, Reservation> reservations = Load(storagePath);
     private readonly Lock gate = new();
     private int failures;
+
+    private static Dictionary<string, Reservation> Load(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return [];
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
+        try
+        {
+            using var input = File.OpenRead(path);
+            return JsonSerializer.Deserialize<Dictionary<string, Reservation>>(input)
+                ?? throw new InvalidDataException("Registro de reservas vacío.");
+        }
+        catch (FileNotFoundException) { return []; }
+    }
+
+    private void Persist()
+    {
+        if (string.IsNullOrWhiteSpace(storagePath)) return;
+        var temporary = storagePath + ".tmp";
+        using (var output = File.Create(temporary))
+        {
+            JsonSerializer.Serialize(output, reservations);
+            output.Flush(flushToDisk: true);
+        }
+        File.Move(temporary, storagePath, overwrite: true);
+    }
 
     public Reservation[] Snapshot()
     {
@@ -37,6 +63,12 @@ internal sealed class BedRegistry(string? mode)
 
             var reservation = new Reservation(request.Patient, $"BOX-{reservations.Count + 1}");
             reservations.Add(request.Clave, reservation);
+            try { Persist(); }
+            catch
+            {
+                reservations.Remove(request.Clave);
+                throw;
+            }
             return Results.Ok(reservation);
         }
     }

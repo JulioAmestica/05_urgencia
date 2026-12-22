@@ -1,6 +1,24 @@
-﻿# Urgencias
+# Urgencias
 
-Primera implementación por lotes en .NET 10. La API procesa eventos históricos y permite simular una asignación. Ambos servicios exponen `GET /health`. El resultado `Healthy` indica que el proceso responde. Ver el [diseño objetivo](docs/README.md).
+Servicio de urgencias ficticio en .NET 10. La API calcula la prioridad de atención, registra demoras y solicita boxes. Se puede reproducir un turno histórico sin base de datos o trabajar en vivo con PostgreSQL. El simulador de camas corre en un proceso independiente. `GET /health` comprueba que cada proceso responde.
+
+## Estados y decisiones
+
+Una llegada abre una visita. El triage inicia la espera, el inicio de atención con box la termina y el alta o la hospitalización cierran la visita. Un nuevo ingreso abre otro episodio. El [modelo de dominio](docs/dominio.md) detalla las transiciones.
+
+- La cola ordena por categoría efectiva, hora de triage e identificador. C3, C4 y C5 suben una sola categoría al superar el doble del objetivo original. El motivo incluye la espera exacta.
+- La solicitud de box pasa de `sin_asignar` a `solicitando` y después a `asignado` o `pendiente`. La espera continúa hasta el inicio de atención. Una respuesta tardía incompatible queda registrada para conciliación.
+- El historial de eventos aceptados permite reconstruir la cola. Las decisiones rechazadas también se conservan para responder a duplicados. PostgreSQL serializa las decisiones y guarda los avisos antes de enviarlos por SignalR. Se libera la transacción antes de esperar al sistema de camas.
+
+## Pruebas y defensa
+
+Desde Entrega, ejecutar `dotnet test tests/Urgencias.AcceptanceTests` para CA1–CA6, la cola de mediodía y las alertas históricas. Para incluir la integración con PostgreSQL en la suite completa, configurar la base descartable indicada más abajo. Sin esa variable, las pruebas que requieren PostgreSQL se omiten.
+
+**Si camas cae dos horas**, la API sigue recibiendo triage, recalculando prioridades y alertando. La solicitud pendiente conserva la misma clave al reintentar y después de reiniciar. La [guía de defensa](docs/verificacion.md) explica cómo comprobarlo y qué límites tiene la demostración.
+
+## Uso de IA
+
+Se utilizó Codex para analizar el enunciado y los datos ficticios, implementar la API, el simulador y las pruebas, y preparar la documentación. La revisión asistida detectó, entre otros problemas, una respuesta tardía que podía sobrescribir el box real. Se reprodujo con pruebas de éxito y falla y se corrigió recargando el estado dentro de la transacción. La evidencia de aceptación se compara con los archivos originales de Requerimiento.
 
 ## Ejecución local
 
@@ -32,7 +50,7 @@ La primera llamada no modifica el simulador. Devuelve cola, identificadores rech
 
 Por defecto, la reproducción evalúa la saturación hasta el corte, incluso entre eventos. Revisa cada escalamiento y repite la alerta a los 60 minutos si aún esperan cinco o más C3. Los horarios se muestran con precisión de minutos. Para comparar con las 11 alertas del archivo histórico, incluir `"solo_eventos": true` en el JSON. Ese modo evalúa la saturación únicamente después de eventos aceptados.
 
-La segunda llamada intenta asignar al primero de esa cola y devuelve la cola con su estado, box, intentos y alerta si corresponde. Si está vacía responde 204. No avanza al siguiente por sí sola. La clave combina paciente y hora de triage. El simulador conserva las asignaciones en memoria hasta reiniciar. Su modo predeterminado simula latencia y errores 503. Para pruebas, definir `Simulation__Mode` como `success`, `recover` (dos fallas iniciales) o `unavailable`.
+La segunda llamada intenta asignar al primero de esa cola y devuelve la cola con su estado, box, intentos y alerta si corresponde. Si está vacía responde 204. No avanza al siguiente por sí sola. La clave combina paciente y hora de triage. Docker Compose guarda las reservas en el volumen `reservas`. Para ejecución local, definir `Simulation__StoragePath` con la ruta de un archivo JSON privado antes de iniciar el simulador. Sin esa variable usa memoria. Su modo predeterminado simula latencia y errores 503. Para pruebas, definir `Simulation__Mode` como `success`, `recover` (dos fallas iniciales) o `unavailable`.
 
 Si se pierde la respuesta de una reserva o llega un JSON incompleto, el cliente vuelve a solicitar el box con la misma clave, hasta tres intentos en total.
 
@@ -73,7 +91,11 @@ Con el perfil de base activo, la API crea las tablas adicionales al arrancar. El
 2. Enviar a `POST /api/v1/box-assignments` un cuerpo como `{"paciente_id":"PAC-104","version":42}`. Usar la versión observada. Un 409 requiere volver a consultar. Un 202 confirma que se guardó la solicitud, todavía sin garantía de box.
 3. Consultar `GET /api/v1/queue` para ver `estado_box` y, una vez asignado, `box`. La reserva no retira al paciente. El evento `inicio_atencion` debe indicar el box confirmado.
 
-El proceso elige solicitudes elegibles por prioridad y usa el identificador de solicitud como clave estable. Cada ciclo tiene hasta tres intentos de tres segundos. Tras una falla se registra una alerta `pendiente_box` y el siguiente ciclo queda habilitado a los 30 segundos. Tras una interrupción durante la llamada, la solicitud vuelve a estar disponible al vencer su reserva de procesamiento de un minuto. Un inicio de atención cancela los ciclos pendientes. Si la respuesta tardía indica otro box se registra para conciliación. El simulador conserva sus claves en memoria, por lo que reiniciarlo pierde su registro remoto.
+El proceso elige solicitudes elegibles por prioridad y usa el identificador de solicitud como clave estable. Cada ciclo tiene hasta tres intentos de tres segundos. Tras una falla se registra una alerta `pendiente_box` y el siguiente ciclo queda habilitado a los 30 segundos. Tras una interrupción durante la llamada, la solicitud vuelve a estar disponible al vencer su reserva de procesamiento de un minuto. Un inicio de atención cancela los ciclos pendientes. Si la respuesta tardía indica otro box se registra para conciliación. El simulador admite una instancia por archivo. Confirma la escritura mediante reemplazo del archivo antes de responder. Conservar el volumen de reservas junto al de PostgreSQL entre reinicios.
+
+### Circuito de camas
+
+Tras tres intentos fallidos en un ciclo, el proceso de reservas persistentes suspende las llamadas durante 30 segundos. Las nuevas solicitudes quedan pendientes con alerta sin sumar intentos HTTP. Al vencer el plazo, el proceso prueba un ciclo con la primera solicitud elegible por prioridad. Si agota los intentos vuelve a abrir el circuito. El circuito reside en memoria y se reinicia al arrancar la API. Las solicitudes y sus claves permanecen en PostgreSQL.
 
 ### Notificaciones y métricas
 

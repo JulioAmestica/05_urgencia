@@ -9,7 +9,7 @@ public class Program
 
         var app = builder.Build();
         app.MapHealthChecks("/health");
-        var registry = new BedRegistry(app.Configuration["Simulation:Mode"]);
+        var registry = new BedRegistry(app.Configuration["Simulation:Mode"], app.Configuration["Simulation:StoragePath"]);
         app.MapGet("/estado", registry.Snapshot);
         app.MapPost("/asignar", registry.AssignAsync);
         app.Run();

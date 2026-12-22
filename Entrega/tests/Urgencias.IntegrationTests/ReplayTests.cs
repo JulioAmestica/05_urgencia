@@ -8,14 +8,12 @@ namespace Urgencias.IntegrationTests;
 public class ReplayTests : IClassFixture<WebApplicationFactory<Api.Program>>
 {
     private readonly HttpClient client;
-    private readonly JsonNode expected;
     private readonly JsonNode[] events;
 
     public ReplayTests(WebApplicationFactory<Api.Program> factory)
     {
         client = factory.CreateClient();
         var folder = Path.Combine(AppContext.BaseDirectory, "Fixtures");
-        expected = JsonNode.Parse(File.ReadAllText(Path.Combine(folder, "ejemplos_aceptacion.json")))!;
         events = File.ReadLines(Path.Combine(folder, "eventos.jsonl")).Select(s => JsonNode.Parse(s)!).ToArray();
     }
 
@@ -62,46 +60,5 @@ public class ReplayTests : IClassFixture<WebApplicationFactory<Api.Program>>
             corte = "2026-12-16T23:59", eventos = Enumerable.Repeat(events[0], 10_001)
         });
         Assert.Equal(System.Net.HttpStatusCode.RequestEntityTooLarge, response.StatusCode);
-    }
-
-    [Fact]
-    public async Task FourPatientsMatchPriorityAndEscalationReason()
-    {
-        var subset = events.Where(e => e["paciente_id"]!.ToString() is "PAC-101" or "PAC-102" or "PAC-103" or "PAC-104").ToArray();
-        var snapshot = await Replay("2026-12-16T11:05", subset);
-        CheckQueue(expected["criterios_1_y_2"]!, snapshot);
-        var boundary = await Replay("2026-12-16T11:00", subset);
-        Assert.Equal(4, boundary["cola"]!.AsArray().Single(p => p!["paciente_id"]!.ToString() == "PAC-104")!["categoria_efectiva"]!.GetValue<int>());
-    }
-
-    [Fact]
-    public async Task NoonMatchesAllPositionsDuplicatesAndRejections()
-    {
-        var snapshot = await Replay("2026-12-16T12:00", events.Reverse().ToArray());
-        var reference = expected["dia_completo"]!;
-        foreach (var key in new[] { "eventos_hasta_el_corte", "duplicados_ignorados", "rechazados" })
-            Assert.Equal(reference[key]!.ToJsonString(), snapshot[key]!.ToJsonString());
-        CheckQueue(reference, snapshot);
-    }
-
-    [Fact]
-    public async Task SaturationMatchesEveryReferenceAlert()
-    {
-        using var response = await client.PostAsJsonAsync("/api/v1/replay",
-            new { corte = "2026-12-16T23:59", eventos = events, solo_eventos = true });
-        response.EnsureSuccessStatusCode();
-        var snapshot = (await response.Content.ReadFromJsonAsync<JsonNode>())!;
-        Assert.Equal(expected["dia_completo"]!["alertas_saturacion_a_lo_largo_del_dia"]!.ToJsonString(),
-            snapshot["alertas_saturacion"]!.ToJsonString());
-    }
-
-    private static void CheckQueue(JsonNode reference, JsonNode snapshot)
-    {
-        var queue = snapshot["cola"]!.AsArray();
-        var rows = reference["cola_esperada"]!.AsArray();
-        Assert.Equal(rows.Count, queue.Count);
-        for (int i = 0; i < rows.Count; i++)
-            foreach (var field in rows[i]!.AsObject())
-                Assert.Equal(field.Value?.ToJsonString(), queue[i]![field.Key]?.ToJsonString());
     }
 }
