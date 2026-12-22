@@ -10,6 +10,8 @@ public class Program
     {
         var builder = WebApplication.CreateBuilder(args);
         builder.Services.AddHealthChecks();
+        builder.Services.AddSignalR();
+        builder.Services.AddHostedService<OperationsWorker>();
         builder.Services.AddSingleton(TimeProvider.System);
         builder.Services.AddSingleton<LiveQueue>();
         builder.Services.AddHostedService(sp => sp.GetRequiredService<LiveQueue>());

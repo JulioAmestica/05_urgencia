@@ -5,7 +5,11 @@ public sealed record PatientEvent(string EventId, string PacienteId, string Tipo
 
 public sealed record QueueEntry(string PacienteId, DateTime Triage, int CategoriaOriginal,
     int CategoriaEfectiva, int EsperaMinutos, bool ObjetivoExcedido, bool Escalada, string? Motivo,
-    string EstadoBox);
+    string EstadoBox)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Box { get; init; }
+}
 
 public enum EventResult { Accepted, Duplicate, Rejected }
 

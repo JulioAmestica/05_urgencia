@@ -34,7 +34,7 @@ Por defecto, la reproducción evalúa la saturación hasta el corte, incluso ent
 
 La segunda llamada intenta asignar al primero de esa cola y devuelve la cola con su estado, box, intentos y alerta si corresponde. Si está vacía responde 204. No avanza al siguiente por sí sola. La clave combina paciente y hora de triage. El simulador conserva las asignaciones en memoria hasta reiniciar. Su modo predeterminado simula latencia y errores 503. Para pruebas, definir `Simulation__Mode` como `success`, `recover` (dos fallas iniciales) o `unavailable`.
 
-Si se pierde la respuesta de una reserva o llega un JSON incompleto, el cliente vuelve a solicitar el box con la misma clave, hasta tres intentos en total. SignalR y el outbox siguen pendientes.
+Si se pierde la respuesta de una reserva o llega un JSON incompleto, el cliente vuelve a solicitar el box con la misma clave, hasta tres intentos en total.
 
 ## Docker Compose
 
@@ -64,3 +64,21 @@ Con PostgreSQL activo, una instancia de la API actualiza la cola al recibir even
 La demora aparece al superar el objetivo y el escalamiento al superar el doble para C3 a C5. El inicio de atención cancela los avisos pendientes. Si persisten cinco C3 efectivos se repite la alerta de saturación cada hora. Los avisos del reloj se calculan en memoria y se reconstruyen al reiniciar desde los eventos de PostgreSQL. Un evento tardío aceptado puede corregir la vista. No se envían notificaciones externas. El recorrido completo del historial en escrituras y recargas limita esta versión a volúmenes pequeños.
 
 Para probar el reinicio, definir URGENCIAS_TEST_DB con una conexión a un servidor PostgreSQL descartable con permiso de crear bases y ejecutar `dotnet test Urgencias.slnx`. La prueba crea una base test_ con sufijo aleatorio por ejecución. Descartar el contenedor de pruebas al finalizar.
+
+### Asignación persistente y recuperación
+
+Con el perfil de base activo, la API crea las tablas adicionales al arrancar. El usuario de PostgreSQL necesita permisos para crear tablas e índices. Todas las rutas siguientes requieren la cabecera `X-API-Key`.
+
+1. Consultar `GET /api/v1/queue/next`. Devuelve `version` y `paciente`, o 204 si nadie requiere una reserva.
+2. Enviar a `POST /api/v1/box-assignments` un cuerpo como `{"paciente_id":"PAC-104","version":42}`. Usar la versión observada. Un 409 requiere volver a consultar. Un 202 confirma que se guardó la solicitud, todavía sin garantía de box.
+3. Consultar `GET /api/v1/queue` para ver `estado_box` y, una vez asignado, `box`. La reserva no retira al paciente. El evento `inicio_atencion` debe indicar el box confirmado.
+
+El proceso elige solicitudes elegibles por prioridad y usa el identificador de solicitud como clave estable. Cada ciclo tiene hasta tres intentos de tres segundos. Tras una falla se registra una alerta `pendiente_box` y el siguiente ciclo queda habilitado a los 30 segundos. Tras una interrupción durante la llamada, la solicitud vuelve a estar disponible al vencer su reserva de procesamiento de un minuto. Un inicio de atención cancela los ciclos pendientes. Si la respuesta tardía indica otro box se registra para conciliación. El simulador conserva sus claves en memoria, por lo que reiniciarlo pierde su registro remoto.
+
+### Notificaciones y métricas
+
+Conectar a `/hubs/urgencias` con la misma cabecera en negociación y transporte. Para navegadores usar Long Polling con cabeceras personalizadas. Los eventos son `QueueUpdated`, `BoxAssigned`, `BoxAssignmentFailed`, `PatientEscalated`, `WaitingTimeExceeded` y `SaturationDetected`. El cliente deduplica por `message_id` y consulta cola y alertas al conectar, reconectar o recibir un aviso. Los cambios del reloj pueden compartir versión.
+
+PostgreSQL guarda los avisos de comandos en su transacción. Los avisos del reloj se reconstruyen desde el historial y se insertan antes de publicar la vista. El publicador recupera mensajes sin enviar al iniciar. Marcar un mensaje enviado confirma el envío al hub, no la recepción individual. Una interrupción entre envío y confirmación puede repetir el mensaje. Se admite una instancia de API.
+
+`GET /api/v1/metrics` informa pendientes, demoras y escalamientos actuales, publicaciones pendientes y acumulados de ciclos completados (reintentos dentro del ciclo, errores totales, errores 503, timeouts y conciliaciones). Las llamadas interrumpidas antes de registrar el ciclo no se contabilizan.

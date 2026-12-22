@@ -12,6 +12,8 @@ public sealed class LiveQueue(TimeProvider clock, ILogger<LiveQueue> logger) : B
     private readonly SemaphoreSlim gate = new(1);
     private readonly SemaphoreSlim wake = new(0, 1);
     private DbContextOptions<EventJournal>? options;
+    internal DbContextOptions<EventJournal>? Options => options;
+    internal DateTime LocalNow => TimeZoneInfo.ConvertTime(clock.GetUtcNow(), Santiago).DateTime;
     private EventJournal.State? state;
     private long generation;
     private long loaded = -1;
@@ -35,7 +37,7 @@ public sealed class LiveQueue(TimeProvider clock, ILogger<LiveQueue> logger) : B
         try
         {
             var revision = Interlocked.Read(ref generation);
-            var now = TimeZoneInfo.ConvertTime(clock.GetUtcNow(), Santiago).DateTime;
+            var now = LocalNow;
             if (state == null || loaded != revision || now < advanced ||
                 clock.GetElapsedTime(lastRefresh) >= TimeSpan.FromMinutes(1))
             {
@@ -52,7 +54,13 @@ public sealed class LiveQueue(TimeProvider clock, ILogger<LiveQueue> logger) : B
             var alerts = state.Deadlines.Where(a => a.FechaHora <= at)
                 .Concat(saturation.Select(t => new QueueAlert("saturacion", t)))
                 .OrderByDescending(a => a.FechaHora).ToArray();
-            var view = new View(state.Version, cutoff, state.Queue.Snapshot(at), alerts);
+            var added = alerts.Except(current?.Alerts ?? []).ToArray();
+            if (added.Length > 0)
+            {
+                await using var db = new EventJournal(options!);
+                await db.RecordAlertsAsync(added, state.Version, ct);
+            }
+            var view = new View(state.Version, cutoff, state.Snapshot(at), alerts);
             Volatile.Write(ref current, view);
             return view;
         }

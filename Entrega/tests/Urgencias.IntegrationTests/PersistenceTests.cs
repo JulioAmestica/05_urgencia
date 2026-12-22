@@ -39,6 +39,177 @@ public class PersistenceTests
                 .UseSetting("ConnectionStrings:Urgencias", database.ConnectionString)
                 .UseSetting("JournalPassword", fallback).UseSetting("JournalApiKey", apiKey ?? key));
 
+    private sealed class Beds : HttpMessageHandler
+    {
+        public readonly System.Collections.Concurrent.ConcurrentQueue<string> Keys = new();
+        public volatile bool Available;
+        public TaskCompletionSource? Hold;
+        public readonly TaskCompletionSource Started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var body = await request.Content!.ReadFromJsonAsync<JsonElement>(ct);
+            Keys.Enqueue(body.GetProperty("clave").GetString()!);
+            Started.TrySetResult();
+            if (Hold != null) await Hold.Task.WaitAsync(ct);
+            return Available ? new(HttpStatusCode.OK)
+            {
+                Content = JsonContent.Create(new { paciente_id = "P", box = "BOX-7" })
+            } : new(HttpStatusCode.ServiceUnavailable);
+        }
+    }
+
+    [DatabaseFact]
+    public Task LateSuccessPreservesCareBoxAndRecordsConflict() => CompleteDuringCare(true);
+
+    [DatabaseFact]
+    public Task LateFailureDoesNotReopenCareOrRaiseAlert() => CompleteDuringCare(false);
+
+    private async Task CompleteDuringCare(bool success)
+    {
+        var beds = new Beds { Available = success, Hold = new(TaskCreationOptions.RunContinuationsAsynchronously) };
+        using var host = Host().WithWebHostBuilder(b =>
+            b.ConfigureServices(s => s.AddHttpClient("Camas").ConfigurePrimaryHttpMessageHandler(() => beds)));
+        using var api = host.CreateClient();
+        api.DefaultRequestHeaders.Add("X-API-Key", key);
+        async Task Send(string tipo)
+        {
+            var response = await api.PostAsJsonAsync("/api/v1/events", new { event_id = tipo,
+                paciente_id = "P", tipo, fecha_hora = "2026-12-16T10:00:00", categoria = 2, box = "BOX-1" });
+            Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        }
+        await Send("llegada");
+        await Send("triage");
+        var next = await api.GetFromJsonAsync<JsonElement>("/api/v1/queue/next");
+        var command = new { paciente_id = "P", version = next.GetProperty("version").GetInt64() };
+        Assert.Equal(HttpStatusCode.Accepted, (await api.PostAsJsonAsync("/api/v1/box-assignments", command)).StatusCode);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await beds.Started.Task.WaitAsync(timeout.Token);
+        try { await Send("inicio_atencion"); }
+        finally { beds.Hold.SetResult(); }
+
+        await using var db = new Npgsql.NpgsqlConnection(database.ConnectionString);
+        await db.OpenAsync();
+        await using var query = new Npgsql.NpgsqlCommand("""
+            SELECT "Status", "Box", "Cycles", "FailedAt",
+                (SELECT count(*) FROM urgencias_outbox WHERE "Kind" IN ('BoxAssigned','BoxAssignmentFailed'))
+            FROM urgencias_boxes WHERE cardinality("Cycles") > 0
+            """, db);
+        while (true)
+        {
+            await using var reader = await query.ExecuteReaderAsync(timeout.Token);
+            if (await reader.ReadAsync(timeout.Token))
+            {
+                Assert.Equal("finalizado", reader.GetString(0));
+                Assert.Equal("BOX-1", reader.GetString(1));
+                Assert.Equal(success, reader.GetFieldValue<string[]>(2).Contains("conciliar:BOX-7"));
+                Assert.True(reader.IsDBNull(3));
+                Assert.Equal(0L, reader.GetInt64(4));
+                break;
+            }
+            await Task.Delay(50, timeout.Token);
+        }
+    }
+
+    [DatabaseFact]
+    public async Task AssignmentSurvivesOutageAndRestartsWithOneKey()
+    {
+        var beds = new Beds();
+        WebApplicationFactory<Urgencias.Api.Program> Service() => Host().WithWebHostBuilder(b =>
+            b.ConfigureServices(s => s.AddHttpClient("Camas").ConfigurePrimaryHttpMessageHandler(() => beds)));
+        async Task<JsonElement> WaitFor(HttpClient api, string status)
+        {
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            while (true)
+            {
+                var queue = await api.GetFromJsonAsync<JsonElement>("/api/v1/queue", deadline.Token);
+                var patient = Assert.Single(queue.GetProperty("pacientes").EnumerateArray());
+                if (patient.GetProperty("estado_box").GetString() == status) return patient;
+                await Task.Delay(100, deadline.Token);
+            }
+        }
+        using (var first = Service())
+        using (var api = first.CreateClient())
+        {
+            api.DefaultRequestHeaders.Add("X-API-Key", key);
+            foreach (var tipo in new[] { "llegada", "triage" })
+                Assert.Equal(HttpStatusCode.Created, (await api.PostAsJsonAsync("/api/v1/events", new
+                    { event_id = tipo, paciente_id = "P", tipo, fecha_hora = "2026-12-16T10:00:00", categoria = 2 })).StatusCode);
+            var next = await api.GetFromJsonAsync<JsonElement>("/api/v1/queue/next");
+            var command = new { paciente_id = "P", version = next.GetProperty("version").GetInt64() };
+            var results = await Task.WhenAll(Enumerable.Range(0, 2).Select(_ =>
+                api.PostAsJsonAsync("/api/v1/box-assignments", command)));
+            Assert.Single(results, r => r.StatusCode == HttpStatusCode.Accepted);
+            Assert.Single(results, r => r.StatusCode == HttpStatusCode.Conflict);
+            await WaitFor(api, "pendiente");
+            Assert.Equal(3, beds.Keys.Count);
+            var alerts = await api.GetFromJsonAsync<JsonElement>("/api/v1/alerts");
+            Assert.Single(alerts.GetProperty("alertas").EnumerateArray(),
+                a => a.GetProperty("tipo").GetString() == "pendiente_box");
+        }
+        beds.Available = true;
+        clock.Advance(TimeSpan.FromMinutes(1));
+        using var second = Service();
+        using var client = second.CreateClient();
+        client.DefaultRequestHeaders.Add("X-API-Key", key);
+        Assert.Equal("BOX-7", (await WaitFor(client, "asignado")).GetProperty("box").GetString());
+        Assert.Equal(4, beds.Keys.Count);
+        Assert.Single(beds.Keys.Distinct());
+        Assert.Equal(HttpStatusCode.NoContent, (await client.GetAsync("/api/v1/queue/next")).StatusCode);
+        var metrics = await client.GetFromJsonAsync<JsonElement>("/api/v1/metrics");
+        Assert.Equal(0, metrics.GetProperty("pendientes").GetInt32());
+        Assert.Equal(3, metrics.GetProperty("errores_503").GetInt32());
+        Assert.Equal(2, metrics.GetProperty("reintentos").GetInt32());
+    }
+
+    [DatabaseFact]
+    public async Task RestartPublishesUnsentNoticeAndRetainsItsIdentity()
+    {
+        using (var first = Host())
+        using (var api = first.CreateClient())
+            Assert.Equal(HttpStatusCode.OK, (await api.GetAsync("/health")).StatusCode);
+        await using var db = new Npgsql.NpgsqlConnection(database.ConnectionString);
+        await db.OpenAsync();
+        await using var seed = new Npgsql.NpgsqlCommand("""
+            INSERT INTO urgencias_outbox ("Id","Kind","Version","Sent")
+            VALUES ('before-restart','QueueUpdated',1,false)
+            """, db);
+        Assert.Equal(1, await seed.ExecuteNonQueryAsync());
+        using var second = Host();
+        using var client = second.CreateClient();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await using var check = new Npgsql.NpgsqlCommand("""
+            SELECT "Sent" FROM urgencias_outbox WHERE "Id"='before-restart'
+            """, db);
+        while (await check.ExecuteScalarAsync(timeout.Token) is false)
+            await Task.Delay(100, timeout.Token);
+        Assert.Equal(true, await check.ExecuteScalarAsync());
+    }
+
+    [DatabaseFact]
+    public async Task HubRequiresKeyAndPublishesCommittedQueueChanges()
+    {
+        using var host = Host();
+        using var api = host.CreateClient();
+        const string path = "/hubs/urgencias";
+        Assert.Equal(HttpStatusCode.Unauthorized, (await api.PostAsync(path + "/negotiate", null)).StatusCode);
+        api.DefaultRequestHeaders.Add("X-API-Key", key);
+        var negotiation = await api.PostAsync(path + "/negotiate?negotiateVersion=1", null);
+        var token = (await negotiation.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("connectionToken").GetString();
+        var url = path + "?id=" + Uri.EscapeDataString(token!);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var ct = timeout.Token;
+        await api.GetAsync(url, ct);
+        await api.PostAsync(url, new StringContent("{\"protocol\":\"json\",\"version\":1}\u001e"), ct);
+        await api.GetAsync(url, ct);
+        var response = await api.PostAsJsonAsync("/api/v1/events", new { event_id = "A", paciente_id = "P",
+            tipo = "llegada", fecha_hora = "2026-12-16T10:00:00" }, ct);
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var payload = await api.GetStringAsync(url, ct);
+        Assert.Contains("QueueUpdated", payload);
+        Assert.Contains("message_id", payload);
+        await api.DeleteAsync(url, ct);
+    }
+
     [DatabaseFact]
     public async Task ExplicitDatabaseWinsOverDockerPassword()
     {

@@ -8,6 +8,7 @@ namespace Urgencias.Api;
 
 internal static class PersistentRoutes
 {
+    public sealed record Command(string PacienteId, long Version);
     public static void MapJournal(this WebApplication app)
     {
         var connection = app.Configuration.GetConnectionString("Urgencias");
@@ -23,19 +24,52 @@ internal static class PersistentRoutes
             throw new InvalidOperationException("Se requiere JournalApiKey para habilitar la persistencia.");
         var expected = SHA256.HashData(Encoding.UTF8.GetBytes(key));
         var journal = app.MapGroup("/api/v1");
-        journal.AddEndpointFilter((context, next) =>
+        bool Authorized(HttpContext context)
         {
-            var values = context.HttpContext.Request.Headers["X-API-Key"];
-            if (values.Count != 1 || values[0] is not string supplied ||
-                !CryptographicOperations.FixedTimeEquals(expected, SHA256.HashData(Encoding.UTF8.GetBytes(supplied))))
-                return ValueTask.FromResult<object?>(Results.Unauthorized());
-            return next(context);
+            var values = context.Request.Headers["X-API-Key"];
+            return values.Count == 1 && values[0] is string supplied &&
+                CryptographicOperations.FixedTimeEquals(expected, SHA256.HashData(Encoding.UTF8.GetBytes(supplied)));
+        }
+        journal.AddEndpointFilter((context, next) => Authorized(context.HttpContext)
+            ? next(context) : ValueTask.FromResult<object?>(Results.Unauthorized()));
+        app.Use(async (context, next) =>
+        {
+            if (context.GetEndpoint()?.Metadata.GetMetadata<Microsoft.AspNetCore.SignalR.HubMetadata>() != null &&
+                !Authorized(context))
+            {
+                context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                return;
+            }
+            await next(context);
         });
+        app.MapHub<UrgenciasHub>("/hubs/urgencias");
         var options = new DbContextOptionsBuilder<EventJournal>().UseNpgsql(connection).Options;
         using (var db = new EventJournal(options))
-            db.Database.EnsureCreated();
+            db.Initialize();
         var live = app.Services.GetRequiredService<LiveQueue>();
         live.Configure(options);
+
+        journal.MapGet("/queue/next", async (CancellationToken ct) =>
+        {
+            var state = await live.ReadAsync(ct);
+            var paciente = state.Pacientes.FirstOrDefault(p => p.EstadoBox == "sin_asignar");
+            return paciente == null ? Results.NoContent() : Results.Ok(new { state.Version, paciente });
+        });
+        journal.MapPost("/box-assignments", async (Command command, CancellationToken ct) =>
+        {
+            if (string.IsNullOrWhiteSpace(command.PacienteId)) return Results.BadRequest();
+            await using var db = new EventJournal(options);
+            var row = await db.RequestAsync(command.PacienteId, command.Version, live.LocalNow, ct);
+            if (row == null) return Results.Conflict();
+            live.Invalidate();
+            return Results.Accepted(value: new { row.Id, row.Version, estado = row.Status });
+        });
+        journal.MapGet("/metrics", async (CancellationToken ct) =>
+        {
+            var state = await live.ReadAsync(ct);
+            await using var db = new EventJournal(options);
+            return await db.MetricsAsync(state.Pacientes, ct);
+        });
 
         journal.MapPost("/events", async (PatientEvent item, CancellationToken ct) =>
         {
