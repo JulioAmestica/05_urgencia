@@ -17,6 +17,7 @@ services:
     command: ["dotnet", "Urgencias.CamasSimulator.dll"]
     environment:
       Simulation__StoragePath: /var/lib/urgencias-camas/reservations.json
+      Simulation__Mode: ${SIMULATION_MODE:-random}
     volumes:
       - reservas:/var/lib/urgencias-camas
     ports:
