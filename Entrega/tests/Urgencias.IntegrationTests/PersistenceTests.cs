@@ -122,7 +122,8 @@ public class PersistenceTests
             while (true)
             {
                 var queue = await api.GetFromJsonAsync<JsonElement>("/api/v1/queue", deadline.Token);
-                var patient = Assert.Single(queue.GetProperty("pacientes").EnumerateArray());
+                var patient = Assert.Single(queue.GetProperty("pacientes").EnumerateArray(),
+                    p => p.GetProperty("paciente_id").GetString() == "P");
                 if (patient.GetProperty("estado_box").GetString() == status) return patient;
                 await Task.Delay(100, deadline.Token);
             }
@@ -146,19 +147,37 @@ public class PersistenceTests
             Assert.Single(alerts.GetProperty("alertas").EnumerateArray(),
                 a => a.GetProperty("tipo").GetString() == "pendiente_box");
         }
+        clock.Advance(TimeSpan.FromHours(2));
+        using (var outage = Service())
+        using (var api = outage.CreateClient())
+        {
+            api.DefaultRequestHeaders.Add("X-API-Key", key);
+            var waiting = await WaitFor(api, "pendiente");
+            Assert.True(waiting.GetProperty("objetivo_excedido").GetBoolean());
+            Assert.Equal(120, waiting.GetProperty("espera_minutos").GetInt32());
+            foreach (var tipo in new[] { "llegada", "triage" })
+                Assert.Equal(HttpStatusCode.Created, (await api.PostAsJsonAsync("/api/v1/events", new
+                    { event_id = tipo + "2", paciente_id = "C1", tipo, fecha_hora = "2026-12-16T12:00:00", categoria = 1 })).StatusCode);
+            var next = await api.GetFromJsonAsync<JsonElement>("/api/v1/queue/next");
+            Assert.Equal("C1", next.GetProperty("paciente").GetProperty("paciente_id").GetString());
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+            while ((await api.GetFromJsonAsync<JsonElement>("/api/v1/metrics", timeout.Token))
+                   .GetProperty("errores_503").GetInt32() < 6)
+                await Task.Delay(100, timeout.Token);
+        }
         beds.Available = true;
         clock.Advance(TimeSpan.FromMinutes(1));
         using var second = Service();
         using var client = second.CreateClient();
         client.DefaultRequestHeaders.Add("X-API-Key", key);
         Assert.Equal("BOX-7", (await WaitFor(client, "asignado")).GetProperty("box").GetString());
-        Assert.Equal(4, beds.Keys.Count);
+        Assert.Equal(7, beds.Keys.Count);
         Assert.Single(beds.Keys.Distinct());
-        Assert.Equal(HttpStatusCode.NoContent, (await client.GetAsync("/api/v1/queue/next")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/v1/queue/next")).StatusCode);
         var metrics = await client.GetFromJsonAsync<JsonElement>("/api/v1/metrics");
         Assert.Equal(0, metrics.GetProperty("pendientes").GetInt32());
-        Assert.Equal(3, metrics.GetProperty("errores_503").GetInt32());
-        Assert.Equal(2, metrics.GetProperty("reintentos").GetInt32());
+        Assert.Equal(6, metrics.GetProperty("errores_503").GetInt32());
+        Assert.Equal(4, metrics.GetProperty("reintentos").GetInt32());
     }
 
     [DatabaseFact]

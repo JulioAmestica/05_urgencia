@@ -20,6 +20,6 @@ El jefe de turno necesita saber a quién llamar, quién superó su tiempo objeti
 
 ## Alcance
 
-Todo el desarrollo previsto se ubica bajo `Entrega/`. Los archivos de `Requerimiento/` son entradas de solo lectura. Quedan fuera la interfaz gráfica, la autenticación y la conexión a un sistema hospitalario real.
+La implementación se ubica bajo `Entrega/`. Los archivos de `Requerimiento/` son entradas de solo lectura. La API persistente utiliza una clave compartida. Quedan fuera la interfaz gráfica y la conexión a un sistema hospitalario real.
 
-La documentación se preparó con asistencia de IA para analizar los archivos originales, proponer decisiones y definir pruebas. Los resultados de referencia aún deben comprobarse contra la implementación.
+Los diagramas de arquitectura y datos describen el diseño objetivo. Consultar el [README de entrega](../README.md) para la implementación actual, las pruebas y el uso de IA.

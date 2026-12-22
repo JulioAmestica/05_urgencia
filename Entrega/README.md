@@ -1,6 +1,24 @@
 ﻿# Urgencias
 
-Primera implementación por lotes en .NET 10. La API procesa eventos históricos y permite simular una asignación. Ambos servicios exponen `GET /health`. El resultado `Healthy` indica que el proceso responde. Ver el [diseño objetivo](docs/README.md).
+Servicio de urgencias ficticio en .NET 10. La API calcula la prioridad de atención, registra demoras y solicita boxes. Se puede reproducir un turno histórico sin base de datos o trabajar en vivo con PostgreSQL. El simulador de camas corre en un proceso independiente. `GET /health` comprueba que cada proceso responde.
+
+## Estados y decisiones
+
+Una llegada abre una visita. El triage inicia la espera, el inicio de atención con box la termina y el alta o la hospitalización cierran la visita. Un nuevo ingreso abre otro episodio. El [modelo de dominio](docs/dominio.md) detalla las transiciones.
+
+- La cola ordena por categoría efectiva, hora de triage e identificador. C3, C4 y C5 suben una sola categoría al superar el doble del objetivo original. El motivo incluye la espera exacta.
+- La solicitud de box pasa de `sin_asignar` a `solicitando` y después a `asignado` o `pendiente`. La espera continúa hasta el inicio de atención. Una respuesta tardía incompatible queda registrada para conciliación.
+- El historial de eventos aceptados permite reconstruir la cola. Las decisiones rechazadas también se conservan para responder a duplicados. PostgreSQL serializa las decisiones y guarda los avisos antes de enviarlos por SignalR. Se libera la transacción antes de esperar al sistema de camas.
+
+## Pruebas y defensa
+
+Desde Entrega, ejecutar `dotnet test tests/Urgencias.AcceptanceTests` para CA1–CA6, la cola de mediodía y las alertas históricas. Para incluir la integración con PostgreSQL en la suite completa, configurar la base descartable indicada más abajo. Sin esa variable, las pruebas que requieren PostgreSQL se omiten.
+
+**Si camas cae dos horas**, la API sigue recibiendo triage, recalculando prioridades y alertando. La solicitud pendiente conserva la misma clave al reintentar y después de reiniciar. La [guía de defensa](docs/verificacion.md) explica cómo comprobarlo y qué límites tiene la demostración.
+
+## Uso de IA
+
+Se utilizó Codex para analizar el enunciado y los datos ficticios, implementar la API, el simulador y las pruebas, y preparar la documentación. La revisión asistida detectó, entre otros problemas, una respuesta tardía que podía sobrescribir el box real. Se reprodujo con pruebas de éxito y falla y se corrigió recargando el estado dentro de la transacción. La evidencia de aceptación se compara con los archivos originales de Requerimiento.
 
 ## Ejecución local
 
