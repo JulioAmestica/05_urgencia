@@ -34,7 +34,7 @@ Por defecto, la reproducción evalúa la saturación hasta el corte, incluso ent
 
 La segunda llamada intenta asignar al primero de esa cola y devuelve la cola con su estado, box, intentos y alerta si corresponde. Si está vacía responde 204. No avanza al siguiente por sí sola. La clave combina paciente y hora de triage. El simulador conserva las asignaciones en memoria hasta reiniciar. Su modo predeterminado simula latencia y errores 503. Para pruebas, definir `Simulation__Mode` como `success`, `recover` (dos fallas iniciales) o `unavailable`.
 
-Si se pierde la respuesta de una reserva o llega un JSON incompleto, el cliente vuelve a solicitar el box con la misma clave, hasta tres intentos en total. El procesamiento continuo, SignalR y el outbox siguen pendientes.
+Si se pierde la respuesta de una reserva o llega un JSON incompleto, el cliente vuelve a solicitar el box con la misma clave, hasta tres intentos en total. SignalR y el outbox siguen pendientes.
 
 ## Docker Compose
 
@@ -54,9 +54,13 @@ Esta conexión tiene prioridad sobre JournalPassword. Con persistencia habilitad
 EF Core crea el esquema inicial con EnsureCreated. No actualiza esquemas existentes.
 
 - POST /api/v1/events recibe un evento según docs/contratos.md. Enviar en orden cronológico local sin zona. A igual hora se respeta el orden de recepción. Las transiciones inválidas y eventos anteriores al corte quedan registrados con 422. Repetir un identificador válido devuelve 200 con la decisión original.
-- GET /api/v1/queue reconstruye los episodios desde el historial al último evento aceptado. El corte inicial es nulo.
-- GET /api/v1/alerts devuelve alertas de saturación en orden descendente. El filtro since es inclusivo y usa hora local sin zona.
+- GET /api/v1/queue muestra la espera y prioridad a la hora de Santiago o al último evento aceptado si es posterior. El corte inicial es nulo.
+- GET /api/v1/alerts devuelve alertas de demora, escalamiento y saturación en orden descendente. El filtro since es inclusivo y usa hora local sin zona.
 
-La versión identifica la última decisión registrada, incluidos rechazos. Cada escritura serializa las decisiones y guarda las alertas junto al evento. Se recorre el historial completo por operación, adecuado solo para volúmenes pequeños. Sin nuevos eventos no se avanza el reloj. Las simulaciones no escriben datos.
+La versión identifica la última decisión registrada, incluidos rechazos. Para identificar una vista se debe considerar también el corte, que cambia con el reloj. Las simulaciones no escriben datos.
+
+Con PostgreSQL activo, una instancia de la API actualiza la cola al recibir eventos, en cada consulta y cada segundo aunque no haya tráfico. Cada minuto vuelve a leer el historial. Las esperas usan horas locales sin desfase. Para pruebas históricas con corte fijo se debe utilizar /api/v1/replay.
+
+La demora aparece al superar el objetivo y el escalamiento al superar el doble para C3 a C5. El inicio de atención cancela los avisos pendientes. Si persisten cinco C3 efectivos se repite la alerta de saturación cada hora. Los avisos del reloj se calculan en memoria y se reconstruyen al reiniciar desde los eventos de PostgreSQL. Un evento tardío aceptado puede corregir la vista. No se envían notificaciones externas. El recorrido completo del historial en escrituras y recargas limita esta versión a volúmenes pequeños.
 
 Para probar el reinicio, definir URGENCIAS_TEST_DB con una conexión a un servidor PostgreSQL descartable con permiso de crear bases y ejecutar `dotnet test Urgencias.slnx`. La prueba crea una base test_ con sufijo aleatorio por ejecución. Descartar el contenedor de pruebas al finalizar.

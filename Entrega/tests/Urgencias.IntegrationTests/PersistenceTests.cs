@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
 public class PersistenceTests
@@ -23,9 +24,19 @@ public class PersistenceTests
         Database = "test_" + Guid.NewGuid().ToString("N")
     };
 
+    private sealed class Clock : TimeProvider
+    {
+        private long ticks = new DateTime(2026, 12, 16, 13, 0, 0, DateTimeKind.Utc).Ticks;
+        public override DateTimeOffset GetUtcNow() => new(Interlocked.Read(ref ticks), TimeSpan.Zero);
+        public void Advance(TimeSpan duration) => Interlocked.Add(ref ticks, duration.Ticks);
+    }
+
+    private readonly Clock clock = new();
+
     private WebApplicationFactory<Urgencias.Api.Program> Host(string fallback = "", string? apiKey = null) =>
         new WebApplicationFactory<Urgencias.Api.Program>().WithWebHostBuilder(b =>
-            b.UseSetting("ConnectionStrings:Urgencias", database.ConnectionString)
+            b.ConfigureServices(s => s.AddSingleton<TimeProvider>(clock))
+                .UseSetting("ConnectionStrings:Urgencias", database.ConnectionString)
                 .UseSetting("JournalPassword", fallback).UseSetting("JournalApiKey", apiKey ?? key));
 
     [DatabaseFact]
@@ -68,6 +79,94 @@ public class PersistenceTests
     {
         using var host = Host(apiKey: " ");
         Assert.Contains("JournalApiKey", Assert.Throws<InvalidOperationException>(() => host.CreateClient()).Message);
+    }
+
+    [DatabaseFact]
+    public async Task DuplicateRetryRefreshesQueueAfterMissedCommitNotification()
+    {
+        using var host = Host();
+        using var api = host.CreateClient();
+        api.DefaultRequestHeaders.Add("X-API-Key", key);
+        const string events = "/api/v1/events";
+        object Event(string tipo) => new { event_id = tipo, tipo, paciente_id = "P",
+            fecha_hora = "2026-12-16T10:00:00", categoria = 3 };
+        Assert.Equal(HttpStatusCode.Created, (await api.PostAsJsonAsync(events, Event("llegada"))).StatusCode);
+        var before = await api.GetFromJsonAsync<JsonElement>("/api/v1/queue");
+        Assert.Empty(before.GetProperty("pacientes").EnumerateArray());
+
+        // A second host commits without notifying the first host's in-memory projection.
+        using var writer = Host();
+        using var other = writer.CreateClient();
+        other.DefaultRequestHeaders.Add("X-API-Key", key);
+        Assert.Equal(HttpStatusCode.Created, (await other.PostAsJsonAsync(events, Event("triage"))).StatusCode);
+        var retry = await api.PostAsJsonAsync(events, Event("triage"));
+        Assert.Equal(HttpStatusCode.OK, retry.StatusCode);
+        var decision = await retry.Content.ReadFromJsonAsync<JsonElement>();
+        var after = await api.GetFromJsonAsync<JsonElement>("/api/v1/queue");
+        Assert.Equal(decision.GetProperty("version").GetInt64(), after.GetProperty("version").GetInt64());
+        Assert.Equal("P", Assert.Single(after.GetProperty("pacientes").EnumerateArray())
+            .GetProperty("paciente_id").GetString());
+    }
+
+    [DatabaseFact]
+    public async Task StartingCareRetainsOnlyDeadlinesAlreadyPassed()
+    {
+        using var host = Host();
+        using var api = host.CreateClient();
+        api.DefaultRequestHeaders.Add("X-API-Key", key);
+        foreach (var tipo in new[] { "llegada", "triage", "inicio_atencion" })
+        {
+            var time = tipo == "inicio_atencion" ? "11:30" : "10:00";
+            var response = await api.PostAsJsonAsync("/api/v1/events", new { event_id = tipo,
+                paciente_id = "P", tipo, fecha_hora = $"2026-12-16T{time}:00", categoria = 3, box = "B1" });
+            Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        }
+        clock.Advance(TimeSpan.FromHours(3));
+        var result = await api.GetFromJsonAsync<JsonElement>("/api/v1/alerts");
+        var alert = Assert.Single(result.GetProperty("alertas").EnumerateArray());
+        Assert.Equal("demora", alert.GetProperty("tipo").GetString());
+        Assert.Equal("P", alert.GetProperty("paciente_id").GetString());
+        Assert.Equal(new DateTime(2026, 12, 16, 11, 0, 0).AddTicks(1), alert.GetProperty("fecha_hora").GetDateTime());
+    }
+
+    [DatabaseFact]
+    public async Task DeadlinesAdvanceWithoutNewEventsAndRecoverAfterRestart()
+    {
+        using (var first = Host())
+        using (var api = first.CreateClient())
+        {
+            api.DefaultRequestHeaders.Add("X-API-Key", key);
+            for (var i = 0; i < 5; i++)
+                foreach (var tipo in new[] { "llegada", "triage" })
+                    Assert.Equal(HttpStatusCode.Created, (await api.PostAsJsonAsync("/api/v1/events",
+                        new { event_id = tipo + i, paciente_id = "P" + i, tipo,
+                            fecha_hora = "2026-12-16T10:00:00", categoria = 3 })).StatusCode);
+            clock.Advance(TimeSpan.FromHours(1));
+            var worker = first.Services.GetRequiredService<Urgencias.Api.LiveQueue>();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            while (worker.Current?.Alerts.Length != 2)
+                await Task.Delay(25, timeout.Token);
+            var alerts = await api.GetFromJsonAsync<JsonElement>("/api/v1/alerts");
+            Assert.Equal(2, alerts.GetProperty("alertas").GetArrayLength());
+            clock.Advance(TimeSpan.FromTicks(1));
+            alerts = await api.GetFromJsonAsync<JsonElement>("/api/v1/alerts");
+            Assert.Equal(5, alerts.GetProperty("alertas").EnumerateArray()
+                .Count(a => a.GetProperty("tipo").GetString() == "demora"));
+        }
+        clock.Advance(TimeSpan.FromHours(1));
+        using var second = Host();
+        using var client = second.CreateClient();
+        client.DefaultRequestHeaders.Add("X-API-Key", key);
+        var queue = await client.GetFromJsonAsync<JsonElement>("/api/v1/queue");
+        Assert.All(queue.GetProperty("pacientes").EnumerateArray(),
+            p => Assert.Equal(2, p.GetProperty("categoria_efectiva").GetInt32()));
+        for (var i = 0; i < 2; i++)
+        {
+            var result = await client.GetFromJsonAsync<JsonElement>("/api/v1/alerts");
+            var alerts = result.GetProperty("alertas").EnumerateArray().ToArray();
+            Assert.Equal(13, alerts.Length);
+            Assert.Equal(5, alerts.Count(a => a.GetProperty("tipo").GetString() == "escalamiento"));
+        }
     }
 
     [DatabaseFact]

@@ -24,7 +24,10 @@ public sealed class EventJournal(DbContextOptions<EventJournal> options) : DbCon
     private static Decision Result(JournalRow row) => new(row.Id, row.EventId,
         row.Rejection == null ? "aceptado" : "rechazado", row.Rejection);
 
-    public sealed record State(long Version, DateTime? Corte, EmergencyQueue Queue, List<DateTime> Alerts);
+    public sealed record State(long Version, DateTime? Corte, EmergencyQueue Queue, List<DateTime> Alerts)
+    {
+        public List<QueueAlert> Deadlines { get; } = [];
+    }
 
     public async Task<State> ReadAsync(CancellationToken ct)
     {
@@ -32,6 +35,8 @@ public sealed class EventJournal(DbContextOptions<EventJournal> options) : DbCon
         DateTime? cutoff = null;
         long version = 0;
         List<DateTime> alerts = [];
+        Dictionary<string, PatientEvent> waiting = [];
+        List<QueueAlert> deadlines = [];
         await foreach (var row in Set<JournalRow>().AsNoTracking().OrderBy(e => e.Id)
             .AsAsyncEnumerable().WithCancellation(ct))
         {
@@ -39,10 +44,16 @@ public sealed class EventJournal(DbContextOptions<EventJournal> options) : DbCon
             if (row.Rejection != null) continue;
             var item = JsonSerializer.Deserialize<PatientEvent>(row.Payload)!;
             Apply(queue, item, ct);
+            if (item.Tipo == "triage") waiting[item.PacienteId] = item;
+            if (item.Tipo == "inicio_atencion" && waiting.Remove(item.PacienteId, out var triage))
+                deadlines.AddRange(EmergencyQueue.Deadlines(triage).Where(a => a.FechaHora < item.FechaHora));
             cutoff = item.FechaHora;
             alerts.AddRange(JsonSerializer.Deserialize<DateTime[]>(row.Alerts)!);
         }
-        return new(version, cutoff, queue, alerts);
+        var state = new State(version, cutoff, queue, alerts);
+        state.Deadlines.AddRange(deadlines);
+        state.Deadlines.AddRange(waiting.Values.SelectMany(EmergencyQueue.Deadlines));
+        return state;
     }
 
     private static EventResult Apply(EmergencyQueue queue, PatientEvent item, CancellationToken ct)

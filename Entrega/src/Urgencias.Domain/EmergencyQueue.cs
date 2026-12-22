@@ -27,6 +27,18 @@ public sealed class EmergencyQueue
     private int waitingC3;
     public IReadOnlyList<DateTime> Saturation => saturation;
 
+    public static IEnumerable<QueueAlert> Deadlines(PatientEvent triage)
+    {
+        var category = triage.Categoria!.Value;
+        var target = TimeSpan.FromMinutes(Targets[category]).Ticks;
+        var start = triage.FechaHora.Ticks;
+        if (start + target < DateTime.MaxValue.Ticks)
+            yield return new("demora", new DateTime(start + target + 1), triage.PacienteId, category);
+        if (category >= 3 && start + 2 * target < DateTime.MaxValue.Ticks)
+            yield return new("escalamiento", new DateTime(start + 2 * target + 1),
+                triage.PacienteId, category, category - 1);
+    }
+
     public EventResult Apply(PatientEvent input)
     {
         if (!seen.Add(input.EventId))
@@ -131,3 +143,6 @@ public sealed class EmergencyQueue
         }
     }
 }
+
+public sealed record QueueAlert(string Tipo, DateTime FechaHora, string? PacienteId = null,
+    int? CategoriaOriginal = null, int? CategoriaEfectiva = null);

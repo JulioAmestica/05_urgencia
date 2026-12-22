@@ -10,6 +10,9 @@ public class Program
     {
         var builder = WebApplication.CreateBuilder(args);
         builder.Services.AddHealthChecks();
+        builder.Services.AddSingleton(TimeProvider.System);
+        builder.Services.AddSingleton<LiveQueue>();
+        builder.Services.AddHostedService(sp => sp.GetRequiredService<LiveQueue>());
         builder.Services.AddHttpClient("Camas", http =>
         {
             http.BaseAddress = new Uri(builder.Configuration["Camas:Url"] ?? "http://localhost:5081");
