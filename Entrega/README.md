@@ -93,6 +93,10 @@ Con el perfil de base activo, la API crea las tablas adicionales al arrancar. El
 
 El proceso elige solicitudes elegibles por prioridad y usa el identificador de solicitud como clave estable. Cada ciclo tiene hasta tres intentos de tres segundos. Tras una falla se registra una alerta `pendiente_box` y el siguiente ciclo queda habilitado a los 30 segundos. Tras una interrupción durante la llamada, la solicitud vuelve a estar disponible al vencer su reserva de procesamiento de un minuto. Un inicio de atención cancela los ciclos pendientes. Si la respuesta tardía indica otro box se registra para conciliación. El simulador admite una instancia por archivo. Confirma la escritura mediante reemplazo del archivo antes de responder. Conservar el volumen de reservas junto al de PostgreSQL entre reinicios.
 
+### Circuito de camas
+
+Tras tres intentos fallidos en un ciclo, el proceso de reservas persistentes suspende las llamadas durante 30 segundos. Las nuevas solicitudes quedan pendientes con alerta sin sumar intentos HTTP. Al vencer el plazo, el proceso prueba un ciclo con la primera solicitud elegible por prioridad. Si agota los intentos vuelve a abrir el circuito. El circuito reside en memoria y se reinicia al arrancar la API. Las solicitudes y sus claves permanecen en PostgreSQL.
+
 ### Notificaciones y métricas
 
 Conectar a `/hubs/urgencias` con la misma cabecera en negociación y transporte. Para navegadores usar Long Polling con cabeceras personalizadas. Los eventos son `QueueUpdated`, `BoxAssigned`, `BoxAssignmentFailed`, `PatientEscalated`, `WaitingTimeExceeded` y `SaturationDetected`. El cliente deduplica por `message_id` y consulta cola y alertas al conectar, reconectar o recibir un aviso. Los cambios del reloj pueden compartir versión.

@@ -51,9 +51,10 @@ public class PersistenceTests
             Keys.Enqueue(body.GetProperty("clave").GetString()!);
             Started.TrySetResult();
             if (Hold != null) await Hold.Task.WaitAsync(ct);
+            var patient = body.GetProperty("paciente_id").GetString();
             return Available ? new(HttpStatusCode.OK)
             {
-                Content = JsonContent.Create(new { paciente_id = "P", box = "BOX-7" })
+                Content = JsonContent.Create(new { paciente_id = patient, box = patient == "P" ? "BOX-7" : "BOX-8" })
             } : new(HttpStatusCode.ServiceUnavailable);
         }
     }
@@ -108,6 +109,42 @@ public class PersistenceTests
             }
             await Task.Delay(50, timeout.Token);
         }
+    }
+
+    [DatabaseFact]
+    public async Task CircuitDefersSecondRequestUntilRecovery()
+    {
+        var beds = new Beds();
+        using var host = Host().WithWebHostBuilder(b =>
+            b.ConfigureServices(s => s.AddHttpClient("Camas").ConfigurePrimaryHttpMessageHandler(() => beds)));
+        using var api = host.CreateClient();
+        api.DefaultRequestHeaders.Add("X-API-Key", key);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        async Task WaitForCount(string status, int count)
+        {
+            while (true)
+            {
+                var snapshot = await api.GetFromJsonAsync<JsonElement>("/api/v1/queue", deadline.Token);
+                if (snapshot.GetProperty("pacientes").EnumerateArray()
+                    .Count(p => p.GetProperty("estado_box").GetString() == status) == count) return;
+                await Task.Delay(100, deadline.Token);
+            }
+        }
+        foreach (var patient in new[] { "P", "Q" })
+        {
+            foreach (var tipo in new[] { "llegada", "triage" })
+                Assert.Equal(HttpStatusCode.Created, (await api.PostAsJsonAsync("/api/v1/events", new
+                    { event_id = tipo + patient, paciente_id = patient, tipo, fecha_hora = "2026-12-16T10:00:00", categoria = 2 })).StatusCode);
+            var next = await api.GetFromJsonAsync<JsonElement>("/api/v1/queue/next");
+            var command = new { paciente_id = patient, version = next.GetProperty("version").GetInt64() };
+            Assert.Equal(HttpStatusCode.Accepted, (await api.PostAsJsonAsync("/api/v1/box-assignments", command)).StatusCode);
+            await WaitForCount("pendiente", patient == "P" ? 1 : 2);
+        }
+        Assert.Equal(3, beds.Keys.Count);
+        beds.Available = true;
+        clock.Advance(TimeSpan.FromSeconds(31));
+        await WaitForCount("asignado", 2);
+        Assert.Equal(5, beds.Keys.Count);
     }
 
     [DatabaseFact]

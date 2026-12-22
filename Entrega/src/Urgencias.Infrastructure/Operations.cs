@@ -105,7 +105,8 @@ public sealed partial class EventJournal
             await Entry(row).ReloadAsync(ct);
         else
             row = await Set<BoxRequest>().SingleAsync(x => x.Id == id, ct);
-        row.Cycles = [.. row.Cycles, string.Join(',', attempts)];
+        if (attempts.Count > 0)
+            row.Cycles = [.. row.Cycles, string.Join(',', attempts)];
         if (row.Status == "finalizado")
         {
             if (result.Box != null && row.Box != result.Box)
