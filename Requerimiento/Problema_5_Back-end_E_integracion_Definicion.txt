@@ -1,0 +1,72 @@
+Problema 5 · Back-end e integraciones
+Urgencia: quién sigue y a quién se le pasó el tiempo
+Construir el servicio que recibe los eventos de un servicio de urgencia, calcula quién debería ser atendido a continuación, alerta cuando alguien excede su tiempo objetivo y asigna box a través de un sistema de camas que falla a veces.
+
+El problema
+Un servicio de urgencia ficticio recibe llegadas durante todo el día. Cada persona pasa por un triage que la clasifica de C1 (más grave) a C5 (menos grave), y cada categoría tiene un tiempo objetivo de espera. Hoy el jefe de turno revisa una pizarra y se entera de los atrasos cuando ya ocurrieron. Además, el sistema que asigna boxes responde lento y a veces se cae.
+
+Quién lo usa
+Jefe de turno: decide a quién llamar a continuación y quiere alertas.
+Sistema de triage: envía los eventos.
+Sistema de camas y boxes (simulado): asigna box y a veces falla.
+
+Historias de usuario
+Como jefe de turno, quiero ver la cola de espera ordenada y quién ya excedió su tiempo objetivo.
+Como sistema, quiero procesar los eventos de cada persona sin duplicar efectos si llegan repetidos.
+Como jefe de turno, quiero que quien espera demasiado suba de prioridad y quede registrado por qué.
+Como sistema, quiero asignar un box a la persona que corresponde sin asignar el mismo box dos veces.
+Como jefe de turno, quiero una alerta cuando hay demasiadas personas esperando.
+
+Reglas de negocio
+R1
+Eventos válidos: llegada, triage (con categoría 1 a 5), inicio_atencion (con box), alta y hospitalizacion. Cada evento trae un event_id; uno repetido no tiene efecto. Un evento fuera de orden (por ejemplo un alta sin triage) se rechaza y se informa.
+R2
+Tiempos objetivo de espera desde el triage hasta el inicio de atención: C1 inmediato, C2 10 minutos, C3 60, C4 120 y C5 240.
+R3
+Orden de la cola: menor categoría primero y, a igual categoría, mayor tiempo de espera primero.
+R4
+Quien en C3, C4 o C5 espera más del doble de su tiempo objetivo sube una categoría, una sola vez, y el motivo queda registrado.
+R5
+La asignación de box usa el sistema de camas simulado: responde entre 0 y 6 segundos y falla 1 de cada 5 veces. Tu conector espera como máximo 3 segundos, reintenta hasta 2 veces y usa una clave de idempotencia para no asignar dos veces.
+R6
+Si el sistema de camas sigue sin responder, la persona queda como «pendiente de box», se alerta y no se pierde de la cola.
+R7
+Si hay 5 o más personas en C3 esperando, se emite una alerta de saturación, como máximo una por hora.
+
+Criterios de aceptación
+Criterios de aceptación del problema 5
+#	Dado / cuando / entonces
+CA1	Dados, a las 11:05, PAC-101 (C3, triage 10:00), PAC-102 (C4, 10:05), PAC-103 (C2, 10:20) y PAC-104 (C4, 07:00), cuando se calcula la cola, entonces el orden es PAC-103, PAC-104, PAC-101 y PAC-102.
+CA2	Dado PAC-104 con 245 minutos de espera en C4, cuando se calcula la cola, entonces figura como C3 por escalamiento y el registro dice por qué.
+CA3	Dado el mismo evento enviado dos veces, cuando se procesa, entonces el estado final es idéntico al de enviarlo una vez.
+CA4	Dado un alta recibida antes del triage, cuando se procesa, entonces se rechaza y queda informado.
+CA5	Dada una asignación de box que falla dos veces y luego funciona, cuando se procesa, entonces el box queda asignado una sola vez.
+CA6	Dado un sistema de camas que no responde, cuando se agotan los reintentos, entonces la persona queda «pendiente de box» y sigue en la cola.
+
+Archivos que recibes
+Archivos del problema 5
+Archivo	Contenido
+eventos.jsonl	Unos 300 eventos de 12 horas de una urgencia ficticia: event_id, paciente_id, tipo, fecha_hora, categoria, box. Incluye eventos repetidos y fuera de orden a propósito.
+tiempos_objetivo.json	Tiempo objetivo por categoría.
+ejemplos_aceptacion.json	La cola esperada de los criterios de aceptación 1 y 2 (a las 11:05) y, para el día completo, la cola, los duplicados y rechazos hasta las 12:00 y las alertas de saturación, para usar como pruebas.
+sistema_camas_simulado.md	Contrato del sistema de camas: operaciones, tiempos de respuesta y errores que debes simular.
+LEEME.txt	Aviso de datos 100 % ficticios, diccionario y fecha de referencia 16-12-2026.
+
+Qué entregas
+API, librería o servicio (cualquier lenguaje).
+Tu propio sistema de camas simulado según el contrato.
+Pruebas de los criterios de aceptación.
+README con modelo de estados, decisiones y uso de IA.
+
+Suma si…
+Registro de cada cambio de estado.
+Pruebas con eventos desordenados.
+Métricas de reintentos y de tiempos excedidos.
+Fuera de alcance
+Interfaz gráfica (basta API, CLI o pruebas).
+Sistema de camas real.
+Autenticación.
+
+Pregunta para la defensa en el Build Day
+
+¿Qué pasa con tu diseño si el sistema de camas queda caído dos horas durante un turno de noche?

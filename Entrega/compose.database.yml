@@ -1,0 +1,10 @@
+﻿services:
+  api:
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      JournalPassword: ${POSTGRES_PASSWORD:?Definir POSTGRES_PASSWORD}
+      JournalApiKey: ${JOURNAL_API_KEY:?Definir JOURNAL_API_KEY}
+  postgres:
+    image: postgres:17-alpine

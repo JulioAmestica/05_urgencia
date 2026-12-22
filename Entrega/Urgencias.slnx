@@ -1,0 +1,14 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Urgencias.Domain/Urgencias.Domain.csproj" />
+    <Project Path="src/Urgencias.Application/Urgencias.Application.csproj" />
+    <Project Path="src/Urgencias.Infrastructure/Urgencias.Infrastructure.csproj" />
+    <Project Path="src/Urgencias.Api/Urgencias.Api.csproj" />
+    <Project Path="src/Urgencias.CamasSimulator/Urgencias.CamasSimulator.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Urgencias.UnitTests/Urgencias.UnitTests.csproj" />
+    <Project Path="tests/Urgencias.IntegrationTests/Urgencias.IntegrationTests.csproj" />
+    <Project Path="tests/Urgencias.AcceptanceTests/Urgencias.AcceptanceTests.csproj" />
+  </Folder>
+</Solution>
