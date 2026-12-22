@@ -125,10 +125,44 @@ Para ejecutar la suite completa, definir `URGENCIAS_TEST_DB` con una conexión a
 
 El [flujo de integración continua](.github/workflows/urgencias.yml) guarda resultados TRX, construye las imágenes sin caché y verifica que una reserva sobreviva a la recreación del simulador.
 
-## Alcance y decisiones
+## Decisiones técnicas y uso de IA
 
-La implementación admite una instancia de la API y un simulador por archivo de reservas. Reconstruir la cola desde el historial facilita la recuperación y limita el volumen que puede procesar esta versión. La prueba concurrente valida la consistencia de las asignaciones, sin establecer una capacidad de producción.
+### 1. Arquitectura elegida y modelo de priorización
 
-Se utilizó Codex para analizar los datos ficticios, implementar servicios y pruebas, revisar cambios y preparar la documentación. La [guía técnica](Entrega/README.md#uso-de-ia) describe un fallo de concurrencia detectado durante la revisión y cómo se comprobó la corrección.
+Elegí un monolito modular en .NET 10 para mantener las reglas de urgencias en un solo lugar y poder probarlas sin depender de la red. El dominio calcula la prioridad, la aplicación coordina la reproducción de eventos y la infraestructura se ocupa de PostgreSQL y del cliente HTTP. Separé el simulador de camas en otro proceso para poder detenerlo durante una prueba sin interrumpir la cola.
+
+El tiempo de espera se mide desde el triage. Uso la categoría original para calcular los umbrales y la efectiva para ordenar la cola. Así evito que un paciente escale varias veces durante la misma visita.
+
+| Categoría inicial | Objetivo | Cambio de prioridad |
+| --- | ---: | --- |
+| C1 | Inmediato | Conserva C1 |
+| C2 | 10 min | Conserva C2 |
+| C3 | 60 min | Pasa a C2 al superar 120 min |
+| C4 | 120 min | Pasa a C3 al superar 240 min |
+| C5 | 240 min | Pasa a C4 al superar 480 min |
+
+En caso de empate, primero se compara la hora de triage y luego el identificador del paciente. Este último criterio hace que dos reproducciones de los mismos eventos produzcan un orden estable.
+
+Reconstruir la cola desde el historial simplifica la recuperación tras un reinicio, pero el costo de lectura crece con cada evento. Esta versión está pensada para una instancia de la API y un simulador por archivo de reservas.
+
+### 2. Cómo validé los casos límite
+
+| Caso | Comprobación |
+| --- | --- |
+| Espera exactamente en el límite | PAC-104 conserva C4 a los 240 minutos. A los 245 pasa a C3 y la respuesta explica el motivo. |
+| Eventos repetidos o fuera de orden | Repetir el triage no cambia la cola ni las alertas. Un alta anterior al triage queda registrada como rechazo. |
+| Saturación sin nuevos ingresos | Con cinco C3 efectivos, el reloj genera otra alerta al cumplirse una hora si persiste la saturación. |
+| Reserva confirmada con respuesta perdida | El conector reintenta con la misma clave. Se comprueba en `GET /estado` que solo existe una reserva. |
+| Atención iniciada mientras camas responde | Se retiene la respuesta HTTP hasta registrar el inicio de atención. Un éxito tardío con otro box queda para conciliación y una falla tardía no reabre la solicitud. |
+
+Para contrastar el turno completo, utilicé los [resultados de referencia](Requerimiento/ejemplos_aceptacion.json). La prueba compara las 25 posiciones de la cola de mediodía. Para reproducir las 11 alertas históricas se usa `solo_eventos: true`. En vivo, el reloj también evalúa la saturación entre eventos.
+
+### 3. Qué herramientas de IA usé y cómo se corrigieron los errores
+
+Usé **OpenAI Codex** para analizar el enunciado, implementar la API y el simulador, escribir pruebas y preparar la documentación. Usé **Gentle AI** para revisar cambios de riesgo, especialmente los que afectaban a la concurrencia y la persistencia.
+
+Una revisión detectó que Entity Framework Core podía conservar en memoria una reserva desactualizada mientras esperaba la respuesta de camas. Dos pruebas reprodujeron el error. Una respuesta tardía cambiaba el estado de `finalizado` a `asignado` o `pendiente`, aunque la atención ya había comenzado.
+
+**Intervención humana y corrección asistida.** Mi intervención consistió en definir el alcance, priorizar las mejoras y autorizar las revisiones. Codex aplicó la corrección en [Operations.cs](Entrega/src/Urgencias.Infrastructure/Operations.cs) para volver a leer la reserva bajo el bloqueo de la cola antes de procesar la respuesta. Las [pruebas de regresión](Entrega/tests/Urgencias.IntegrationTests/PersistenceTests.cs) verifican ambos desenlaces.
 
 [Modelo de dominio](Entrega/docs/dominio.md) · [Diseño de arquitectura](Entrega/docs/arquitectura.md) · [Contratos](Entrega/docs/contratos.md) · [Guía de verificación](Entrega/docs/verificacion.md)
